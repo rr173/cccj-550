@@ -26,6 +26,8 @@ setup(
     entry_points="""
         [console_scripts]
         warcio = warcio.cli:main
+        warcio-range-query = warcio.rangequery:main
+        warc-range-query = warcio.rangequery:main
     """,
     test_suite='',
     extras_require={

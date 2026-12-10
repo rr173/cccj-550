@@ -1,10 +1,17 @@
-from argparse import ArgumentParser, RawTextHelpFormatter
+import argparse
+from argparse import ArgumentParser, RawTextHelpFormatter, REMAINDER
 
 from warcio.indexer import Indexer
 from warcio.checker import Checker
 from warcio.extractor import Extractor
 from warcio.recompressor import Recompressor
 from warcio.errata import apply_errata, load_errata_spec
+from warcio.rangequery import (
+    RangeQueryError,
+    load_query_index,
+    prepare_query_data,
+    query_range,
+)
 
 
 try:
@@ -13,6 +20,7 @@ except ImportError:
     import pkg_resources
     def version(package):
         return pkg_resources.get_distribution(package).version
+import json
 import sys
 
 
@@ -75,6 +83,32 @@ def main(args=None):
                         help='do not strictly re-scan the temporary delivery before publish')
     errata.set_defaults(func=errata_cmd)
 
+    range_prepare = subparsers.add_parser(
+        'range-prepare',
+        help='Prepare saveable query material for segmented chunked response bodies')
+    range_prepare.add_argument('input', help='input WARC 1.1 gzip archive')
+    range_prepare.add_argument('query_data', help='output query-material path')
+    range_prepare.set_defaults(func=range_prepare_cmd)
+
+    range_query = subparsers.add_parser(
+        'range-query',
+        help='Fetch a zero-based half-open decoded body range from segmented records')
+    range_query.add_argument('query_data', help='query material created by range-prepare')
+    range_query.add_argument('input', help='the same unchanged WARC 1.1 gzip archive')
+    range_query.add_argument('record_id', help='first-segment WARC-Record-ID')
+    range_query.add_argument('start', type=int, help='zero-based inclusive start')
+    range_query.add_argument('end', type=int, help='zero-based exclusive end')
+    range_query.add_argument('--output', '-o',
+                            help='write result bytes to this file instead of stdout')
+    range_query.set_defaults(func=range_query_cmd)
+
+    rangequery_ns = subparsers.add_parser(
+        'rangequery',
+        help='Run the warcio.rangequery command (prepare/query/info)')
+    rangequery_ns.add_argument('rangequery_args', nargs=REMAINDER,
+                               help=argparse.SUPPRESS)
+    rangequery_ns.set_defaults(func=rangequery_namespace_cmd)
+
     cmd = parser.parse_args(args=args)
     cmd.func(cmd)
 
@@ -117,6 +151,46 @@ def errata_cmd(cmd):
     mapping = apply_errata(cmd.input, cmd.output, errata,
                            verify_output=not cmd.no_verify)
     print(json.dumps(dict(mapping), indent=2, sort_keys=True))
+
+
+# ============================================================================
+def range_prepare_cmd(cmd):
+    try:
+        summary = prepare_query_data(cmd.input, cmd.query_data)
+    except RangeQueryError as exc:
+        print('error: %s' % exc, file=sys.stderr)
+        sys.exit(2)
+    except OSError as exc:
+        print('error: %s' % exc, file=sys.stderr)
+        sys.exit(2)
+    print(json.dumps(summary, indent=2, sort_keys=True))
+
+
+# ============================================================================
+def range_query_cmd(cmd):
+    try:
+        index = load_query_index(cmd.query_data)
+        data = query_range(index, cmd.input, cmd.record_id,
+                           cmd.start, cmd.end)
+    except RangeQueryError as exc:
+        print('error: %s' % exc, file=sys.stderr)
+        sys.exit(2)
+
+    if cmd.output:
+        with open(cmd.output, 'wb') as output:
+            output.write(data)
+    else:
+        sys.stdout.buffer.write(data)
+        sys.stdout.buffer.flush()
+
+
+# ============================================================================
+def rangequery_namespace_cmd(cmd):
+    # Delegate to the self-contained rangequery argparse entry so that
+    # ``warcio rangequery prepare ...`` and ``python -m warcio.rangequery ...``
+    # share exactly the same interface and diagnostics.
+    from warcio.rangequery import main as rangequery_main
+    raise SystemExit(rangequery_main(cmd.rangequery_args))
 
 
 # ============================================================================

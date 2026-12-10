@@ -455,6 +455,61 @@ are encoded as UTF-8; arbitrary binary replacements can use
     warcio errata original.warc.gz corrected-delivery.warc.gz \
         --errata-file errata.json
 
+
+Segmented Body Range Query
+--------------------------
+
+The ``warcio.rangequery`` entry point prepares a small, saveable index for a
+WARC 1.1 gzip volume whose HTTP response is split into multiple WARC records.
+A capture is identified by the first ``response`` record's
+``WARC-Record-ID``; later ``continuation`` records are linked through
+``WARC-Segment-Origin-ID`` and ordered by ``WARC-Segment-Number``.
+
+The preparation pass validates the complete volume, including gzip member
+boundaries and checksums, WARC ``Content-Length`` bounds, segment numbering and
+``WARC-Segment-Total-Length``, and the strict chunked transfer stream across
+segment boundaries.  It records a compact map from zero-based logical body
+offsets (chunk framing removed) to the gzip member and WARC content bytes that
+contain each interval.  Preparation reads the original archive; query processes
+read only the indexed gzip members touched by the requested range.
+
+Prepare the query material once::
+
+    python -m warcio.rangequery prepare original.warc.gz body-range.wrq
+
+The same operation is available through the installed ``warcio`` CLI::
+
+    warcio range-prepare original.warc.gz body-range.wrq
+    warcio rangequery prepare original.warc.gz body-range.wrq
+
+In a separate process, query a zero-based half-open interval ``[start, end)``
+against the unchanged original and the saved material::
+
+    python -m warcio.rangequery query body-range.wrq original.warc.gz \
+        '<urn:uuid:first-segment-record-id>' 1000 1008
+
+The exact decoded body bytes are written to stdout.  Use ``--output result.bin``
+to save them, or ``--io-report`` to print the number of query-material and
+original-archive bytes read by that query.  An empty valid interval such as
+``1000 1000`` returns zero bytes.  Unknown first-segment IDs, negative offsets,
+reversed ranges and ranges past the decoded body length exit with status 2 and
+a diagnostic.
+
+The Python API is available as ``warcio.rangequery`` (and the
+``warcio.range_query`` compatibility spelling)::
+
+    from warcio.rangequery import prepare_query_data, query_range
+
+    prepare_query_data("original.warc.gz", "body-range.wrq")
+    body = query_range(
+        "body-range.wrq",
+        "original.warc.gz",
+        "<urn:uuid:first-segment-record-id>",
+        1000,
+        1008,
+    )
+
+
 Remote File System Support
 --------------------------
 
