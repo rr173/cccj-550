@@ -1,0 +1,112 @@
+# Multi-container deployment of the WARC ingest system.
+#
+#   old-archive   the old archive service (flat layout, own volume)
+#   new-archive   the new archive service (split layout, independent volume)
+#   gateway       the original entry point; clients and reviewers only ever
+#                 talk to this address, before and after the switch
+#   client-a/b    two independent capture stations, submitting continuously
+#
+# Usage:
+#   docker compose -f docker/docker-compose.yml up -d --build
+#   docker compose -f docker/docker-compose.yml exec -T gateway \
+#       python -m warc_ingest.gateway --help   # (for reference)
+#   # switch online:
+#   curl -X POST localhost:18080/admin/switch -H 'Content-Type: application/json' \
+#        -d '{"target": "new"}'
+#   # decommission the old service and its storage:
+#   docker compose -f docker/docker-compose.yml stop old-archive
+#   docker compose -f docker/docker-compose.yml rm -f -v old-archive
+#   docker volume rm warc-ingest-e2e_old-data
+
+name: warc-ingest-e2e
+
+services:
+  old-archive:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    command: python -m warc_ingest.store
+      --port 8081 --storage /data --role old --layout flat
+    volumes:
+      - old-data:/data
+    ports:
+      - "18081:8081"
+    healthcheck:
+      test: ["CMD", "python", "-c",
+             "import urllib.request; urllib.request.urlopen('http://localhost:8081/health', timeout=2)"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+
+  new-archive:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    command: python -m warc_ingest.store
+      --port 8082 --storage /data --role new --layout split
+    volumes:
+      - new-data:/data
+    ports:
+      - "18082:8082"
+    healthcheck:
+      test: ["CMD", "python", "-c",
+             "import urllib.request; urllib.request.urlopen('http://localhost:8082/health', timeout=2)"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+
+  gateway:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    command: python -m warc_ingest.gateway
+      --port 8080 --storage /data
+      --backend-old http://old-archive:8081
+      --backend-new http://new-archive:8082
+      --copy-delay 0.02 --switch-min-duration 1.0
+    volumes:
+      - gateway-data:/data
+    ports:
+      - "18080:8080"
+    depends_on:
+      old-archive:
+        condition: service_healthy
+      new-archive:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c",
+             "import urllib.request; urllib.request.urlopen('http://localhost:8080/health', timeout=2)"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+
+  client-a:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    command: python -m warc_ingest.client run
+      --station station-a --gateway http://gateway:8080
+      --workdir /work --interval 0.2
+    volumes:
+      - ./logs/station-a:/work
+    depends_on:
+      gateway:
+        condition: service_healthy
+
+  client-b:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    command: python -m warc_ingest.client run
+      --station station-b --gateway http://gateway:8080
+      --workdir /work --interval 0.2
+    volumes:
+      - ./logs/station-b:/work
+    depends_on:
+      gateway:
+        condition: service_healthy
+
+volumes:
+  old-data:
+  new-data:
+  gateway-data:
