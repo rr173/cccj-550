@@ -4,6 +4,7 @@ from warcio.indexer import Indexer
 from warcio.checker import Checker
 from warcio.extractor import Extractor
 from warcio.recompressor import Recompressor
+from warcio.errata import apply_errata, load_errata_spec
 
 
 try:
@@ -58,6 +59,22 @@ def main(args=None):
     check.add_argument('-v', '--verbose', action='store_true')
     check.set_defaults(func=checker)
 
+    errata = subparsers.add_parser(
+        'errata',
+        help='Apply byte-range body errata and write an independent corrected WARC',
+        description='Correct selected original WARC-Record-ID capture bodies. '
+                    'Each range is a zero-based half-open byte range in that visit\'s '
+                    'original body. The input archive is not modified; the destination '
+                    'is published atomically after strict validation.')
+    errata.add_argument('input', help='input WARC 1.1 gzip archive')
+    errata.add_argument('output', help='new delivery WARC 1.1 gzip path (must differ)')
+    errata_spec = errata.add_mutually_exclusive_group()
+    errata_spec.add_argument('--errata-file', help='JSON errata specification file')
+    errata_spec.add_argument('--errata-json', help='inline JSON errata specification')
+    errata.add_argument('--no-verify', action='store_true',
+                        help='do not strictly re-scan the temporary delivery before publish')
+    errata.set_defaults(func=errata_cmd)
+
     cmd = parser.parse_args(args=args)
     cmd.func(cmd)
 
@@ -90,6 +107,16 @@ def extractor(cmd):
 def recompressor(cmd):
     _recompressor = Recompressor(cmd.filename, cmd.output, cmd.verbose)
     _recompressor.recompress()
+
+
+# ============================================================================
+def errata_cmd(cmd):
+    import json
+
+    errata = load_errata_spec(cmd.errata_file, cmd.errata_json)
+    mapping = apply_errata(cmd.input, cmd.output, errata,
+                           verify_output=not cmd.no_verify)
+    print(json.dumps(dict(mapping), indent=2, sort_keys=True))
 
 
 # ============================================================================

@@ -404,6 +404,57 @@ Specifying --payload or --headers will output only the payload or only the WARC 
     warcio extract [--payload | --headers] filename offset
 
 
+Archive Errata
+--------------
+
+The ``warcio.errata.apply_errata`` entry point creates a corrected, independently
+replayable WARC 1.1 gzip delivery from a local archive.  Corrections are addressed
+by the original ``WARC-Record-ID``.  Each patch is a zero-based, half-open byte
+range ``[start, end)`` in that particular visit's original body, together with
+replacement bytes; the replacement may change the body length.  Ranges for one
+record may be adjacent but must not overlap and must each contain at least one
+original byte.
+
+A correction to a ``revisit`` is interpreted against the body of the earlier
+complete ``response`` it references, but only that visit is changed.  If a shared
+target is corrected, untouched revisits that must still replay the original body
+are materialized as standalone responses; revisits whose target remains unchanged
+keep their ``revisit`` reference and are rewritten to the target's new delivery id.
+Every output record receives a new unique ``WARC-Record-ID``, and the returned
+mapping contains every old id and its corresponding new id.
+
+The input is fully streamed and strictly validated, including per-member gzip
+trailers/checksums, WARC block bounds, HTTP ``Content-Length``, SHA-1 payload
+digests, revisit references, and revisit HTTP lengths/digests.  The destination is
+written to a temporary file in its directory and atomically renamed only after the
+complete rewrite and output verification succeed; an existing destination is not
+modified on failure.
+
+::
+
+    from warcio.errata import apply_errata
+
+    id_map = apply_errata(
+        "original.warc.gz",
+        "corrected-delivery.warc.gz",
+        {
+            "<urn:uuid:original-response-id>": [
+                (6, 8, b"21"),          # price=19 -> price=21
+                (100, 104, b"new"),     # replacements may change length
+            ],
+            "<urn:uuid:original-revisit-id>": [
+                {"start": 20, "end": 24, "replacement": b"FIXED"},
+            ],
+        },
+    )
+
+The same operation is available from the command line.  JSON string replacements
+are encoded as UTF-8; arbitrary binary replacements can use
+``replacement_base64`` or ``replacement_hex``::
+
+    warcio errata original.warc.gz corrected-delivery.warc.gz \
+        --errata-file errata.json
+
 Remote File System Support
 --------------------------
 
